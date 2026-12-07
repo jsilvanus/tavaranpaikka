@@ -2,6 +2,8 @@ import pino from 'pino';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createDb } from './db.js';
+import { createImageBackend } from './imageProcessing/index.js';
+import { setImageBackend } from './images.js';
 import { runMigrations, seedDemoData } from './migrate.js';
 import { checkAndNotifyUpcomingExpiries } from './repositories/notificationsRepo.js';
 import { runPrivacyRetentionCleanup } from './repositories/privacyRepo.js';
@@ -43,6 +45,11 @@ async function main() {
     await storage.ensureBucket();
     logger.info({ bucket: config.s3Bucket }, 'Ensured S3 bucket exists');
   }
+
+  // Fails here, at start-up, when the selected backend cannot run (e.g. sharp missing for local).
+  const imageBackend = await createImageBackend(config);
+  setImageBackend(imageBackend);
+  logger.info({ workBackend: config.workBackend, imageBackend: imageBackend.name }, 'Image backend ready');
 
   const app = createApp({ db, config, storage, logger });
 

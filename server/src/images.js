@@ -1,8 +1,26 @@
-import sharp from 'sharp';
 import { badRequest } from './errors.js';
+import { createLocalImageBackend } from './imageProcessing/local.js';
 
 const ALLOWED_FORMATS = new Set(['jpeg', 'png', 'webp']);
+const ALLOWED_LOGO_FORMATS = new Set(['jpeg', 'png', 'webp', 'svg']);
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+/** @type {any} */
+let backend = null;
+
+/**
+ * Sets the image backend (see imageProcessing/index.js). Without a call the local sharp backend is used.
+ * @param {any} next
+ */
+export function setImageBackend(next) {
+  backend = next;
+}
+
+/** @returns {any} */
+export function getImageBackend() {
+  backend ??= createLocalImageBackend();
+  return backend;
+}
 
 /**
  * Validate an uploaded image, strip EXIF, auto-rotate, and generate
@@ -25,45 +43,25 @@ export async function processImage(buffer) {
     throw badRequest('Image exceeds 15 MB limit', 'IMAGE_TOO_LARGE');
   }
 
-  let metadata;
-  try {
-    metadata = await sharp(buffer).metadata();
-  } catch {
-    throw badRequest('Invalid image data', 'INVALID_IMAGE');
-  }
+  const images = getImageBackend();
+  const source = await images.inspect(buffer, 'Invalid image data');
 
-  if (!metadata.format || !ALLOWED_FORMATS.has(metadata.format)) {
+  if (!source.format || !ALLOWED_FORMATS.has(source.format)) {
     throw badRequest('Only JPEG, PNG, and WebP images are supported', 'UNSUPPORTED_IMAGE_FORMAT');
   }
 
-  // sharp strips EXIF/metadata by default unless withMetadata() is called,
-  // and .rotate() auto-orients according to EXIF orientation before stripping.
-  const originalPipeline = sharp(buffer)
-    .rotate()
-    .resize(2400, 2400, { fit: 'inside', withoutEnlargement: true })
-    .webp({ quality: 85 });
-
-  const { data: originalBuffer, info: origInfo } = await originalPipeline.toBuffer({
-    resolveWithObject: true,
-  });
-
-  const displayBuffer = await sharp(buffer)
-    .rotate()
-    .resize(1000, 1000, { fit: 'inside', withoutEnlargement: true })
-    .webp({ quality: 82 })
-    .toBuffer();
+  // EXIF/metadata is stripped and the image auto-oriented by the backend.
+  const { originalBuffer, displayBuffer, width, height } = await images.originalAndDisplay(buffer);
 
   return {
     originalBuffer,
     displayBuffer,
-    width: origInfo.width,
-    height: origInfo.height,
+    width,
+    height,
     contentType: 'image/webp',
     ext: 'webp',
   };
 }
-
-const ALLOWED_LOGO_FORMATS = new Set(['jpeg', 'png', 'webp', 'svg']);
 
 /**
  * Validate and normalize an uploaded organization/storage logo into a 256x256 PNG.
@@ -79,25 +77,14 @@ export async function processLogoImage(buffer) {
     throw badRequest('Logo exceeds 15 MB limit', 'IMAGE_TOO_LARGE');
   }
 
-  let metadata;
-  try {
-    metadata = await sharp(buffer).metadata();
-  } catch {
-    throw badRequest('Invalid logo image data', 'INVALID_IMAGE');
-  }
+  const images = getImageBackend();
+  const source = await images.inspect(buffer, 'Invalid logo image data');
 
-  if (!metadata.format || !ALLOWED_LOGO_FORMATS.has(metadata.format)) {
+  if (!source.format || !ALLOWED_LOGO_FORMATS.has(source.format)) {
     throw badRequest('Only PNG, JPEG, WebP, and SVG logos are supported', 'UNSUPPORTED_IMAGE_FORMAT');
   }
 
-  const out = await sharp(buffer)
-    .rotate()
-    .resize(256, 256, {
-      fit: 'contain',
-      background: { r: 255, g: 255, b: 255, alpha: 0 },
-    })
-    .png()
-    .toBuffer();
+  const out = await images.logo(buffer);
 
   return {
     buffer: out,
