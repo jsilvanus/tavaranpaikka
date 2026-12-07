@@ -28,19 +28,38 @@ function fakeFleet(answer) {
 
 const b64 = (buf) => Buffer.from(buf).toString('base64');
 
-afterEach(() => setImageBackend(null));
-
-describe('fleet image backend', () => {
-  it('submits one image job per call with stdin input and inline outputs', async () => {
-    const fleet = fakeFleet((spec) => ({
+/** Answers a job the way the fffleet image executor does: one output per operation, analysis when asked. */
+function executorAnswer({ metadata, original, display }) {
+  return (spec) => {
+    if (spec.image.analysis?.includes('metadata')) {
+      return {
+        state: 'succeeded',
+        error: null,
+        outputs: [{ name: 'analysis', uri: 'inline:', bytes: 40, contentType: 'application/json', data: { metadata } }],
+      };
+    }
+    return {
       state: 'succeeded',
       error: null,
       outputs: [
-        { name: 'manifest', uri: 'inline:', bytes: 10, data: { source: { format: 'png', width: 4000, height: 3000 }, outputs: { original: { width: 2400, height: 1800 } } } },
-        { name: 'original', uri: 'inline:', bytes: 3, base64: b64('ORIG') },
-        { name: 'display', uri: 'inline:', bytes: 3, base64: b64('DISP') },
+        { name: 'original', uri: 'inline:', bytes: 4, width: original.width, height: original.height, format: 'webp', size: 4, base64: b64(original.bytes) },
+        { name: 'display', uri: 'inline:', bytes: 4, width: 1000, height: 750, format: 'webp', size: 4, base64: b64(display) },
       ],
-    }));
+    };
+  };
+}
+
+afterEach(() => setImageBackend(null));
+
+describe('fleet image backend', () => {
+  it('submits an inspect job and an originalAndDisplay job with stdin input and the executor result shape', async () => {
+    const fleet = fakeFleet(
+      executorAnswer({
+        metadata: { width: 4000, height: 3000, format: 'png', hasAlpha: false, pages: 1 },
+        original: { bytes: 'ORIG', width: 2400, height: 1800 },
+        display: 'DISP',
+      }),
+    );
     const backend = await createFleetImageBackend({ fleet, imageClass: 'image' });
     setImageBackend(backend);
 
@@ -52,17 +71,73 @@ describe('fleet image backend', () => {
     expect(out.height).toBe(1800);
     expect(out.ext).toBe('webp');
 
-    // processImage first inspects the source (no operations), then renders the outputs.
-    const [, { spec, written, ended }] = fleet.calls;
+    // processImage first inspects the source (analysis only), then renders the outputs.
+    const [inspect, { spec, written, ended }] = fleet.calls;
+    expect(inspect.spec.image).toEqual({ operations: [], analysis: ['metadata'] });
+    expect(inspect.spec.outputs).toEqual([]);
+
     expect(spec.type).toBe('image');
     expect(spec.class).toBe('image');
     expect(spec.requires).toEqual(['type:image']);
     expect(spec.stdin).toBe(true);
-    expect(spec.image.operations).toEqual([...OPERATIONS.originalAndDisplay]);
-    expect(spec.image.stripMetadata).toBe(true);
-    expect(spec.image.autoOrient).toBe(true);
+    expect(spec.inputs).toEqual([]);
+    expect(spec.image).toEqual({ operations: [...OPERATIONS.originalAndDisplay] });
+    expect(spec.outputs).toEqual([
+      { name: 'original', uri: 'inline:', maxBytes: 8 * 1024 * 1024 },
+      { name: 'display', uri: 'inline:', maxBytes: 8 * 1024 * 1024 },
+    ]);
     expect(Buffer.concat(written).toString()).toBe('input-bytes');
     expect(ended).toBe(true);
+  });
+
+  it('keeps the transparent background on the logo operation', async () => {
+    const specs = [];
+    const fleet = {
+      async submit(spec) {
+        specs.push(spec);
+        const answer = spec.image.analysis
+          ? { state: 'succeeded', error: null, outputs: [{ name: 'analysis', uri: 'inline:', bytes: 40, contentType: 'application/json', data: { metadata: { width: 500, height: 100, format: 'jpeg', hasAlpha: false, pages: 1 } } }] }
+          : { state: 'succeeded', error: null, outputs: [{ name: 'logo', uri: 'inline:', bytes: 4, width: 256, height: 256, format: 'png', size: 4, base64: b64('LOGO') }] };
+        return {
+          write: async () => {},
+          endStdin: async () => {},
+          done: Promise.resolve(answer),
+        };
+      },
+    };
+    setImageBackend(await createFleetImageBackend({ fleet }));
+    const logo = await processLogoImage(Buffer.from('logo-bytes'));
+    expect(logo.buffer.toString()).toBe('LOGO');
+    const logoSpec = specs[1];
+    expect(logoSpec.image.operations[0].resize.background).toEqual({ r: 255, g: 255, b: 255, alpha: 0 });
+    expect(logoSpec.outputs).toEqual([{ name: 'logo', uri: 'inline:', maxBytes: 8 * 1024 * 1024 }]);
+  });
+
+  it('fails with 503 when the executor returns no analysis metadata', async () => {
+    const fleet = fakeFleet({ state: 'succeeded', error: null, outputs: [] });
+    setImageBackend(await createFleetImageBackend({ fleet }));
+    await expect(processImage(Buffer.from('abc'))).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'IMAGE_BACKEND_FAILED',
+    });
+  });
+
+  it('maps an undecodable input to 400 INVALID_IMAGE', async () => {
+    const fleet = fakeFleet({ state: 'failed', error: { code: 'INPUT_INVALID', message: 'x' }, outputs: [] });
+    setImageBackend(await createFleetImageBackend({ fleet }));
+    await expect(processLogoImage(Buffer.from('nope'))).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'INVALID_IMAGE',
+    });
+  });
+
+  it('maps an input over the executor pixel limit to 400 IMAGE_TOO_LARGE', async () => {
+    const fleet = fakeFleet({ state: 'failed', error: { code: 'INPUT_TOO_LARGE', message: 'x' }, outputs: [] });
+    setImageBackend(await createFleetImageBackend({ fleet }));
+    await expect(processImage(Buffer.from('huge'))).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'IMAGE_TOO_LARGE',
+    });
   });
 
   it('maps an invalid-image failure to 400 INVALID_IMAGE', async () => {

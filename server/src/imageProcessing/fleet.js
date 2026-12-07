@@ -6,10 +6,12 @@
  * has no local fallback here: a fleet failure fails the request, and rolling back
  * is a change of WORK_BACKEND.
  *
- * Job shape (contract: fffleet-executors `image` type, see plans/fffleet/plan.md 9):
- *   - input bytes arrive on stdin;
- *   - one inline output per operation, named after the operation, plus a `manifest`
- *     inline JSON output with the source format and each output's width and height.
+ * Job shape (contract: fffleet-executors `image` type, `packages/fffleet-executors/src/image.js`):
+ *   - input bytes arrive on stdin (`stdin: true`, `inputs: []`);
+ *   - one inline output per operation, named after the operation. The executor adds an
+ *     `analysis` output (`data.metadata`) when `image.analysis` asks for it; no output is declared for it.
+ *   - the executor always auto-orients and drops metadata, so the job carries neither.
+ * Errors: INPUT_INVALID (undecodable), INPUT_TOO_LARGE (too many pixels), INVALID_SPEC (a bug here).
  */
 import { AppError, badRequest } from '../errors.js';
 
@@ -55,18 +57,22 @@ export async function createFleetImageBackend(opts) {
   const fleet = opts.fleet ?? (await createClient(opts));
 
   /**
-   * Runs one image job and returns its decoded outputs.
+   * Runs one image job and returns its outputs by name, plus the decoded bytes of each operation.
    * @param {Buffer} buffer
    * @param {ImageOperation[]} operations
    * @param {string} invalidMessage
+   * @param {string[]} [analysis]  e.g. ['metadata'] for an inspect-only job
    */
-  async function run(buffer, operations, invalidMessage) {
+  async function run(buffer, operations, invalidMessage, analysis = []) {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw badRequest('Image file is required', 'INVALID_IMAGE');
     }
     if (buffer.length > SOURCE_MAX_BYTES) {
       throw badRequest('Image exceeds 15 MB limit', 'IMAGE_TOO_LARGE');
     }
+
+    const image = { operations };
+    if (analysis.length > 0) image.analysis = analysis;
 
     const spec = {
       kind: 'batch',
@@ -78,16 +84,8 @@ export async function createFleetImageBackend(opts) {
       timeoutMs: 60_000,
       stdin: true,
       inputs: [],
-      outputs: [
-        { name: 'manifest', uri: 'inline:', maxBytes: 64 * 1024 },
-        ...operations.map((op) => ({ name: op.name, uri: 'inline:', maxBytes: OUTPUT_MAX_BYTES })),
-      ],
-      image: {
-        autoOrient: true,
-        stripMetadata: true,
-        limitInputPixels: 80_000_000,
-        operations,
-      },
+      outputs: operations.map((op) => ({ name: op.name, uri: 'inline:', maxBytes: OUTPUT_MAX_BYTES })),
+      image,
     };
 
     let handle;
@@ -101,18 +99,17 @@ export async function createFleetImageBackend(opts) {
 
     const final = await handle.done;
     if (final.state !== 'succeeded') {
-      if (final.error?.code === 'INVALID_INPUT' || final.error?.code === 'IMAGE_DECODE_FAILED') {
+      const code = final.error?.code;
+      if (code === 'INPUT_INVALID' || code === 'INVALID_INPUT' || code === 'IMAGE_DECODE_FAILED') {
         throw badRequest(invalidMessage, 'INVALID_IMAGE');
       }
-      throw new AppError(503, 'IMAGE_BACKEND_FAILED', `Image job ${final.state}: ${final.error?.code ?? 'unknown'}`);
+      if (code === 'INPUT_TOO_LARGE') {
+        throw badRequest('Image is too large to process', 'IMAGE_TOO_LARGE');
+      }
+      throw new AppError(503, 'IMAGE_BACKEND_FAILED', `Image job ${final.state}: ${code ?? 'unknown'}`);
     }
 
     const byName = new Map(final.outputs.map((o) => [o.name, o]));
-    const manifestOut = byName.get('manifest');
-    const manifest = /** @type {any} */ (manifestOut?.data);
-    if (!manifest || typeof manifest !== 'object') {
-      throw new AppError(503, 'IMAGE_BACKEND_FAILED', 'Image job returned no manifest');
-    }
 
     /** @type {Record<string, Buffer>} */
     const bytes = {};
@@ -121,28 +118,33 @@ export async function createFleetImageBackend(opts) {
       if (!out?.base64) throw new AppError(503, 'IMAGE_BACKEND_FAILED', `Image job returned no ${op.name}`);
       bytes[op.name] = Buffer.from(out.base64, 'base64');
     }
-    return { manifest, bytes };
+    return { byName, bytes };
   }
 
   return {
     name: 'fleet',
 
     async inspect(buffer, invalidMessage) {
-      const { manifest } = await run(buffer, [], invalidMessage);
+      const { byName } = await run(buffer, [], invalidMessage, ['metadata']);
+      const metadata = /** @type {any} */ (byName.get('analysis')?.data)?.metadata;
+      if (!metadata || typeof metadata !== 'object') {
+        throw new AppError(503, 'IMAGE_BACKEND_FAILED', 'Image job returned no metadata');
+      }
       return {
-        format: manifest.source?.format,
-        width: manifest.source?.width ?? 0,
-        height: manifest.source?.height ?? 0,
+        format: metadata.format,
+        width: metadata.width ?? 0,
+        height: metadata.height ?? 0,
       };
     },
 
     async originalAndDisplay(buffer) {
-      const { manifest, bytes } = await run(buffer, OPERATIONS.originalAndDisplay, 'Invalid image data');
+      const { byName, bytes } = await run(buffer, OPERATIONS.originalAndDisplay, 'Invalid image data');
+      const original = byName.get('original');
       return {
         originalBuffer: bytes.original,
         displayBuffer: bytes.display,
-        width: manifest.outputs?.original?.width ?? 0,
-        height: manifest.outputs?.original?.height ?? 0,
+        width: original?.width ?? 0,
+        height: original?.height ?? 0,
       };
     },
 
