@@ -62,6 +62,12 @@ const configSchema = z.object({
   oidcMailEndpoint: z.string().default(''),
   oidcMailToken: z.string().default(''),
   defaultNotifyBeforeDays: z.coerce.number().int().min(1).max(365).default(60),
+  workBackend: z.enum(['local', 'fleet']).default('local'),
+  fleetUrl: z.string().default(''),
+  fleetToken: z.string().default(''),
+  fleetClientId: z.string().default(''),
+  fleetClientSecret: z.string().default(''),
+  fleetImageClass: z.string().min(1).max(32).default('image'),
 });
 
 /**
@@ -183,5 +189,11 @@ export function loadConfig(env = process.env) {
     oidcMailEndpoint: env.OIDC_MAIL_ENDPOINT || '',
     oidcMailToken: env.OIDC_MAIL_TOKEN || '',
     defaultNotifyBeforeDays: env.EXPIRY_NOTIFY_DAYS || 60,
+    workBackend: env.WORK_BACKEND || 'local',
+    fleetUrl: env.FLEET_URL || '',
+    fleetToken: env.FLEET_TOKEN || '',
+    fleetClientId: env.FLEET_CLIENT_ID || '',
+    fleetClientSecret: env.FLEET_CLIENT_SECRET || '',
+    fleetImageClass: env.FLEET_IMAGE_CLASS || 'image',
   });
 }

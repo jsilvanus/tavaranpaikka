@@ -10,8 +10,16 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
+# LOCAL_PROCESSING=true (default) installs the optional sharp package so WORK_BACKEND=local works.
+# LOCAL_PROCESSING=false builds the lean image: no sharp, use WORK_BACKEND=fleet.
+ARG LOCAL_PROCESSING=true
+
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN if [ "$LOCAL_PROCESSING" = "true" ]; then \
+      npm ci --omit=dev; \
+    else \
+      npm ci --omit=dev --omit=optional; \
+    fi
 
 COPY server/ ./server/
 COPY --from=client-build /app/client/dist ./client/dist
