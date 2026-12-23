@@ -11,18 +11,21 @@ function methodNotAllowed() {
 }
 
 /**
- * Create Express router mounting MCP Streamable HTTP endpoint.
+ * Create Express router mounting the MCP Streamable HTTP endpoint.
+ * Every request must pass `authenticate` (Tunnus sign-in) before it reaches the MCP server.
  *
  * @param {{
  *   db: import('../db.js').DbClient,
  *   storage: import('../storage.js').ObjectStorage,
- *   config: import('../config.js').AppConfig
+ *   config: import('../config.js').AppConfig,
+ *   authenticate: import('express').RequestHandler
  * }} deps
  * @returns {import('express').Router}
  */
-export function createMcpRouter({ db, storage, config }) {
+export function createMcpRouter({ db, storage, config, authenticate }) {
   const router = express.Router();
-  let cachedDefaultOrgId = '';
+
+  router.use('/mcp', authenticate);
 
   router.head('/mcp', (_req, res) => {
     res.status(200).end();
@@ -38,26 +41,14 @@ export function createMcpRouter({ db, storage, config }) {
 
   router.post('/mcp', async (req, res, next) => {
     try {
-      // @ts-ignore
-      const ctx = req.ctx;
-      let defaultOrgId = ctx?.organizationId || cachedDefaultOrgId;
-
-      if (!defaultOrgId) {
-        const orgRes = await db.query('SELECT id FROM organizations WHERE slug = $1', [
-          config.defaultOrganizationSlug,
-        ]);
-        if (orgRes.rows.length > 0) {
-          cachedDefaultOrgId = orgRes.rows[0].id;
-          defaultOrgId = cachedDefaultOrgId;
-        }
-      }
-
+      // @ts-ignore - set by the authenticate middleware
+      const principal = req.mcpPrincipal;
       const mcpServer = createMcpServer({
         db,
         storage,
         config,
-        defaultOrgId,
-        defaultLocale: ctx?.locale || config.defaultLocale,
+        principal,
+        defaultLocale: config.defaultLocale,
       });
 
       const transport = new StreamableHTTPServerTransport({});

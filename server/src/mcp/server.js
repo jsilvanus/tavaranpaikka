@@ -26,6 +26,7 @@ import {
   updateStorageImage,
 } from '../repositories/storagesRepo.js';
 import { downloadAndAttachImage } from './downloadImage.js';
+import { ROLE_RANK } from '../middleware/auth.js';
 
 /**
  * Format standard tool result object for MCP.
@@ -68,12 +69,16 @@ function errorResult(error) {
  *   db: import('../db.js').DbClient,
  *   storage: import('../storage.js').ObjectStorage,
  *   config?: import('../config.js').AppConfig,
- *   defaultOrgId: string,
+ *   principal: { sub: string, name: string, email: string | null, orgRoles: Record<string, 'member' | 'keeper' | 'admin'>, defaultOrgId: string },
  *   defaultLocale?: string
  * }} deps
  * @returns {McpServer}
  */
-export function createMcpServer({ db, storage, config: _config, defaultOrgId, defaultLocale = 'fi' }) {
+export function createMcpServer({ db, storage, config: _config, principal, defaultLocale = 'fi' }) {
+  if (!principal || !principal.orgRoles || !principal.defaultOrgId) {
+    throw new Error('createMcpServer requires an authenticated principal');
+  }
+  const defaultOrgId = principal.defaultOrgId;
   const server = new McpServer(
     {
       name: 'tavaranpaikka',
@@ -90,15 +95,22 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
   );
 
   /**
-   * Helper to construct RequestContext for repository calls.
-   * @param {string | undefined} orgId
+   * Resolve the organisation for a call and check the caller's role there.
+   * Only organisations the caller belongs to are allowed; the default is the caller's own default.
+   * @param {string} [requestedOrgId]
+   * @param {'member' | 'keeper' | 'admin'} [minRole='keeper']
    * @returns {import('../types.js').RequestContext}
    */
-  function getCtx(orgId) {
-    return {
-      organizationId: orgId || defaultOrgId,
-      locale: defaultLocale,
-    };
+  function scope(requestedOrgId, minRole = 'keeper') {
+    const orgId = requestedOrgId || defaultOrgId;
+    const role = principal.orgRoles[orgId];
+    if (!role) {
+      throw new Error('Forbidden: no access to the requested organization');
+    }
+    if (ROLE_RANK[role] < ROLE_RANK[minRole]) {
+      throw new Error(`Forbidden: this action needs the ${minRole} role`);
+    }
+    return { organizationId: orgId, locale: defaultLocale };
   }
 
   // =========================================================================
@@ -113,7 +125,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
       mimeType: 'application/json',
     },
     async (uri) => {
-      const storages = await listStorageSummaries(db, getCtx(defaultOrgId));
+      const storages = await listStorageSummaries(db, scope());
       return {
         contents: [
           {
@@ -134,7 +146,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
       mimeType: 'application/json',
     },
     async (uri, { storageId }) => {
-      const detail = await getStorageDetail(db, getCtx(defaultOrgId), String(storageId));
+      const detail = await getStorageDetail(db, scope(), String(storageId));
       return {
         contents: [
           {
@@ -155,7 +167,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
       mimeType: 'application/json',
     },
     async (uri, { itemId }) => {
-      const item = await getItemById(db, getCtx(defaultOrgId), String(itemId));
+      const item = await getItemById(db, scope(), String(itemId));
       return {
         contents: [
           {
@@ -176,7 +188,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
       mimeType: 'application/json',
     },
     async (uri, { code }) => {
-      const resolution = await resolvePublicCode(db, getCtx(defaultOrgId), String(code));
+      const resolution = await resolvePublicCode(db, scope(undefined, 'member'), String(code));
       return {
         contents: [
           {
@@ -207,7 +219,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const storages = await listStorageSummaries(db, getCtx(args.organizationId), {
+        const storages = await listStorageSummaries(db, scope(args.organizationId), {
           kind: args.kind,
           q: args.q,
         });
@@ -228,7 +240,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const storageDetail = await getStorageDetail(db, getCtx(args.organizationId), args.storageId);
+        const storageDetail = await getStorageDetail(db, scope(args.organizationId), args.storageId);
         return jsonResult(storageDetail);
       } catch (err) {
         return errorResult(err);
@@ -261,7 +273,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const ctx = getCtx(args.organizationId);
+        const ctx = scope(args.organizationId);
         const created = await createStorage(db, ctx, {
           name: args.name,
           kind: args.kind,
@@ -312,7 +324,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const places = await listPlaces(db, getCtx(args.organizationId), {
+        const places = await listPlaces(db, scope(args.organizationId), {
           storageId: args.storageId,
         });
         return jsonResult(places);
@@ -332,7 +344,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const place = await getPlaceById(db, getCtx(args.organizationId), args.placeId);
+        const place = await getPlaceById(db, scope(args.organizationId), args.placeId);
         return jsonResult(place);
       } catch (err) {
         return errorResult(err);
@@ -356,7 +368,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const created = await createPlace(db, getCtx(args.organizationId), {
+        const created = await createPlace(db, scope(args.organizationId), {
           storageId: args.storageId,
           name: args.name,
           description: args.description || '',
@@ -385,7 +397,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const items = await listItems(db, getCtx(args.organizationId), {
+        const items = await listItems(db, scope(args.organizationId), {
           q: args.q,
           placeId: args.placeId,
           storageId: args.storageId,
@@ -408,7 +420,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const item = await getItemById(db, getCtx(args.organizationId), args.itemId);
+        const item = await getItemById(db, scope(args.organizationId), args.itemId);
         return jsonResult(item);
       } catch (err) {
         return errorResult(err);
@@ -441,7 +453,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const ctx = getCtx(args.organizationId);
+        const ctx = scope(args.organizationId);
         const item = await createItem(db, ctx, {
           name: args.name,
           placeId: args.placeId ?? null,
@@ -494,7 +506,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     async (args) => {
       try {
         const { itemId, organizationId, ...data } = args;
-        const updated = await updateItem(db, getCtx(organizationId), itemId, data);
+        const updated = await updateItem(db, scope(organizationId), itemId, data);
         return jsonResult(updated);
       } catch (err) {
         return errorResult(err);
@@ -513,7 +525,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const moved = await moveItem(db, getCtx(args.organizationId), args.itemId, args.placeId);
+        const moved = await moveItem(db, scope(args.organizationId), args.itemId, args.placeId);
         return jsonResult(moved);
       } catch (err) {
         return errorResult(err);
@@ -538,7 +550,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const ctx = getCtx(args.organizationId);
+        const ctx = scope(args.organizationId);
         // Ensure item exists
         await getItemById(db, ctx, args.itemId);
 
@@ -580,7 +592,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const ctx = getCtx(args.organizationId);
+        const ctx = scope(args.organizationId);
         const detail = await getStorageDetail(db, ctx, args.storageId);
 
         const imageRecord = await downloadAndAttachImage({
@@ -623,7 +635,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const resolution = await resolvePublicCode(db, getCtx(args.organizationId), args.code);
+        const resolution = await resolvePublicCode(db, scope(args.organizationId, 'member'), args.code);
         return jsonResult(resolution);
       } catch (err) {
         return errorResult(err);
@@ -642,7 +654,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const codeRecord = await issueCode(db, getCtx(args.organizationId), args.kind, args.targetId);
+        const codeRecord = await issueCode(db, scope(args.organizationId), args.kind, args.targetId);
         return jsonResult(codeRecord);
       } catch (err) {
         return errorResult(err);
@@ -660,7 +672,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const updated = await recordInspection(db, getCtx(args.organizationId), args.storageId, 'mcp-agent');
+        const updated = await recordInspection(db, scope(args.organizationId), args.storageId, 'mcp-agent');
         return jsonResult(updated);
       } catch (err) {
         return errorResult(err);
@@ -680,7 +692,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const reports = await listReports(db, getCtx(args.organizationId), {
+        const reports = await listReports(db, scope(args.organizationId), {
           status: args.status,
           storageId: args.storageId,
           kind: args.kind,
@@ -706,7 +718,7 @@ export function createMcpServer({ db, storage, config: _config, defaultOrgId, de
     },
     async (args) => {
       try {
-        const ctx = getCtx(args.organizationId);
+        const ctx = scope(args.organizationId);
         const report = await createPublicReport(
           db,
           ctx,
