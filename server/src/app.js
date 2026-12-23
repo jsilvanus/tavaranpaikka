@@ -23,6 +23,7 @@ import { createKeeperRouter } from './routes/keeper.js';
 import { createPublicRouter } from './routes/public.js';
 import { createOpenApiRouter } from './openapi.js';
 import { createMcpRouter } from './mcp/httpTransport.js';
+import { createMcpAuthenticator, mcpMetadataHandler, mcpMetadataPath } from './mcp/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_DIST_DIR = path.resolve(__dirname, '../../client/dist');
@@ -49,11 +50,12 @@ export function injectBasePathIntoHtml(html, basePath) {
  *   db: import('./db.js').DbClient,
  *   config: import('./config.js').AppConfig,
  *   storage: import('./storage.js').ObjectStorage,
- *   logger?: import('pino').Logger
+ *   logger?: import('pino').Logger,
+ *   mcpVerifyToken?: (token: string) => Promise<{ sub: string, name: string, email: string | null, groups: string[] }>
  * }} deps
  * @returns {import('express').Express}
  */
-export function createApp({ db, config, storage, logger }) {
+export function createApp({ db, config, storage, logger, mcpVerifyToken }) {
   const log =
     logger ||
     pino({
@@ -115,7 +117,8 @@ export function createApp({ db, config, storage, logger }) {
     res.send(await registry.metrics());
   });
 
-  const mcpRouter = createMcpRouter({ db, storage, config });
+  const mcpAuthenticate = createMcpAuthenticator({ db, config, verifyToken: mcpVerifyToken });
+  const mcpRouter = createMcpRouter({ db, storage, config, authenticate: mcpAuthenticate });
   mount.use(mcpRouter);
   mount.use('/api', mcpRouter);
 
@@ -167,6 +170,11 @@ export function createApp({ db, config, storage, logger }) {
       }
     });
   }
+
+  // RFC 9728 metadata for the MCP resource (at the root, so clients find it under any subpath)
+  const mcpMetadata = mcpMetadataHandler(config);
+  app.get(mcpMetadataPath(config), mcpMetadata);
+  app.get('/.well-known/oauth-protected-resource', mcpMetadata);
 
   app.use(basePath || '/', mount);
 

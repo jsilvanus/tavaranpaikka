@@ -31,10 +31,13 @@ Tavaranpaikka includes a Model Context Protocol (MCP) server enabling AI agents 
 ### Transports
 
 1. **Streamable HTTP** (recommended for remote AI agents and connectors):
-   - Endpoint: `POST /mcp` (or `POST /api/mcp`)
-   - Healthcheck: `HEAD /mcp`
+   - Endpoint: `POST /mcp` (or `POST /api/mcp`), under the BASE_URL subpath if one is set
+   - Authentication: Tunnus access token as `Authorization: Bearer <token>` (RS256, checked against the issuer's JWKS, audience `<BASE_URL>/mcp` or `OIDC_CLIENT_ID`). Without a valid token the endpoint answers 401 with a `WWW-Authenticate` header that points to the RFC 9728 metadata at `/.well-known/oauth-protected-resource<basePath>/mcp`.
+   - Organisations and roles come from the token's `groups` (mapped by `OIDC_GROUP_ROLE_MAP`, as at web login) plus manual memberships. A caller can name an `organizationId` only where they have a membership. Read and write tools need the `keeper` role; resolving a code needs `member`.
+   - If `OIDC_ISSUER` or `OIDC_CLIENT_ID` is unset, `/mcp` answers 503 and stays closed.
+   - Healthcheck: `HEAD /mcp` (requires a token too)
 2. **Stdio Transport** (for local agents, Claude Desktop, Cursor, and Antigravity):
-   - Run: `npm run mcp` (or `node server/src/mcp/cli.js`)
+   - Run: `npm run mcp` (or `node server/src/mcp/cli.js`). Runs on the operator's machine and acts as admin of the default organisation; it does not use Tunnus.
 
 ### ImageHost MCP Support
 

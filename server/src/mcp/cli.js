@@ -28,11 +28,19 @@ async function runStdioMcp() {
     s3ForcePathStyle: config.s3ForcePathStyle,
   });
 
+  // Stdio runs on the operator's machine with shell access, so it acts as an admin of the default
+  // organisation. The HTTP endpoint never uses this path; it requires Tunnus sign-in.
   const server = createMcpServer({
     db,
     storage,
     config,
-    defaultOrgId,
+    principal: {
+      sub: 'local-cli',
+      name: 'Local MCP CLI',
+      email: null,
+      orgRoles: { [defaultOrgId]: 'admin' },
+      defaultOrgId,
+    },
     defaultLocale: config.defaultLocale,
   });
 

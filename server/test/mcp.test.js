@@ -31,9 +31,20 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
       NODE_ENV: 'test',
       AUTH_MODE: 'dev',
       LOCAL_STORAGE_DIR: tmpDir,
+      OIDC_ISSUER: 'https://tunnus.test',
+      OIDC_CLIENT_ID: 'tavaranpaikka',
+      OIDC_GROUP_ROLE_MAP: JSON.stringify({ 'tavara-keeper': 'keeper' }),
     });
     storage = createObjectStorage({ driver: 'local', localDir: tmpDir });
-    app = createApp({ db, config, storage });
+    app = createApp({
+      db,
+      config,
+      storage,
+      mcpVerifyToken: async (token) => {
+        if (token !== 'test-token') throw new Error('bad token');
+        return { sub: 'test-keeper', name: 'Test Keeper', email: null, groups: ['tavara-keeper'] };
+      },
+    });
 
     // Generate a valid 20x20 red PNG image in memory for mock photo URL downloads
     samplePngBuffer = await sharp({
@@ -58,7 +69,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const server = createMcpServer({
       db,
       storage,
-      defaultOrgId: organizationId,
+      principal: { sub: 'test-keeper', name: 'Test', email: null, orgRoles: { [organizationId]: 'keeper' }, defaultOrgId: organizationId },
     });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -101,7 +112,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const server = createMcpServer({
       db,
       storage,
-      defaultOrgId: organizationId,
+      principal: { sub: 'test-keeper', name: 'Test', email: null, orgRoles: { [organizationId]: 'keeper' }, defaultOrgId: organizationId },
     });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -195,7 +206,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const server = createMcpServer({
       db,
       storage,
-      defaultOrgId: organizationId,
+      principal: { sub: 'test-keeper', name: 'Test', email: null, orgRoles: { [organizationId]: 'keeper' }, defaultOrgId: organizationId },
     });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -257,17 +268,22 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
 
   it('exposes Streamable HTTP endpoint at /mcp and /api/mcp', async () => {
     // HEAD /mcp
-    const headRes = await request(app).head('/mcp');
+    const unauthRes = await request(app).head('/mcp');
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers['www-authenticate']).toContain('resource_metadata=');
+
+    const headRes = await request(app).head('/mcp').set('Authorization', 'Bearer test-token');
     expect(headRes.status).toBe(200);
 
     // GET /mcp -> 405 Method Not Allowed
-    const getRes = await request(app).get('/mcp');
+    const getRes = await request(app).get('/mcp').set('Authorization', 'Bearer test-token');
     expect(getRes.status).toBe(405);
     expect(getRes.body.error.code).toBe(-32000);
 
     // POST /mcp with JSON-RPC initialize
     const postRes = await request(app)
       .post('/mcp')
+      .set('Authorization', 'Bearer test-token')
       .set('Accept', 'application/json, text/event-stream')
       .send({
         jsonrpc: '2.0',
@@ -286,7 +302,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     expect(postRes.text).toContain('"jsonrpc":"2.0"');
 
     // Same via /api/mcp
-    const apiHeadRes = await request(app).head('/api/mcp');
+    const apiHeadRes = await request(app).head('/api/mcp').set('Authorization', 'Bearer test-token');
     expect(apiHeadRes.status).toBe(200);
   });
 });
