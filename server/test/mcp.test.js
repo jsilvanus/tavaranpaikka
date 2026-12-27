@@ -17,6 +17,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
   let db;
   let app;
   let storage;
+  let config;
   let tmpDir;
   let organizationId;
   let samplePngBuffer;
@@ -27,7 +28,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const migrated = await runMigrations(db);
     organizationId = migrated.organizationId;
 
-    const config = loadConfig({
+    config = loadConfig({
       NODE_ENV: 'test',
       AUTH_MODE: 'dev',
       LOCAL_STORAGE_DIR: tmpDir,
@@ -69,6 +70,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const server = createMcpServer({
       db,
       storage,
+      config,
       principal: { sub: 'test-keeper', name: 'Test', email: null, orgRoles: { [organizationId]: 'keeper' }, defaultOrgId: organizationId },
     });
 
@@ -112,6 +114,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const server = createMcpServer({
       db,
       storage,
+      config,
       principal: { sub: 'test-keeper', name: 'Test', email: null, orgRoles: { [organizationId]: 'keeper' }, defaultOrgId: organizationId },
     });
 
@@ -206,6 +209,7 @@ describe('Tavaranpaikka MCP Server and ImageHost Integration', () => {
     const server = createMcpServer({
       db,
       storage,
+      config,
       principal: { sub: 'test-keeper', name: 'Test', email: null, orgRoles: { [organizationId]: 'keeper' }, defaultOrgId: organizationId },
     });
 
