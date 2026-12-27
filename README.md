@@ -53,6 +53,8 @@ The API contract is defined in OpenAPI 3.1:
 
 Tavaranpaikka includes a Model Context Protocol (MCP) server enabling AI agents to search inventory, manage storages/places/items, scan and issue QR codes, and record inspections.
 
+MCP results never contain names, emails or account ids of people. An AI sees references (`self` or `person:XXXXXXXX`) instead, and contact details in free text are masked. See [docs/mcp-personal-data.md](docs/mcp-personal-data.md) for what the AI sees, the limits, and how to add a field.
+
 ### Transports & Authentication
 
 1. **Streamable HTTP** (recommended for remote AI agents and connectors):
@@ -73,6 +75,16 @@ Tavaranpaikka seamlessly integrates with **ImageHost MCP** (and any HTTP/HTTPS p
 - `tavaranpaikka_add_storage_photo`: Takes `storageId` and `photoUrl`.
 
 Tavaranpaikka downloads the image directly, strips EXIF data, normalizes orientation, optimizes it into WebP with Sharp, stores it in object storage, and links it to the item or storage.
+
+### MCP Tools
+
+- Storages: `tavaranpaikka_list_storages`, `tavaranpaikka_get_storage`, `tavaranpaikka_create_storage`, `tavaranpaikka_record_inspection`, `tavaranpaikka_add_storage_photo`
+- Places: `tavaranpaikka_list_places`, `tavaranpaikka_get_place`, `tavaranpaikka_create_place`
+- Items: `tavaranpaikka_list_items`, `tavaranpaikka_get_item`, `tavaranpaikka_create_item`, `tavaranpaikka_update_item`, `tavaranpaikka_move_item`, `tavaranpaikka_add_item_photo`
+- Codes: `tavaranpaikka_resolve_code`, `tavaranpaikka_issue_code`
+- Reports: `tavaranpaikka_list_reports`, `tavaranpaikka_create_report`
+
+`tavaranpaikka_create_storage` takes `responsiblePerson: "self"` for the signed-in user; names and emails of responsible people and reporter names are set in the app.
 
 ### MCP Resources
 
