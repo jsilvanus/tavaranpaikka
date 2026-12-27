@@ -1,4 +1,5 @@
 import express from 'express';
+import * as jose from 'jose';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
@@ -238,5 +239,136 @@ describe('Authentication (dev free-entry + OIDC)', () => {
     } finally {
       await db.close();
     }
+  });
+
+  it('handles OIDC back-channel logout on POST /api/auth/backchannel', async () => {
+    const { publicKey, privateKey } = await jose.generateKeyPair('RS256');
+    const jwk = await jose.exportJWK(publicKey);
+    jwk.kid = 'test-key-backchannel';
+    const keySet = jose.createLocalJWKSet({ keys: [jwk] });
+
+    const db = createDb('pg-mem');
+    await runMigrations(db);
+
+    const config = loadConfig({
+      NODE_ENV: 'production',
+      AUTH_MODE: 'oidc',
+      SESSION_SECRET: 'super-secret-key',
+      REPORTER_HASH_SECRET: 'super-reporter-secret',
+      OIDC_ISSUER: 'https://id.riihimaenseurakunta.fi/tunnus',
+      OIDC_CLIENT_ID: 'tavaranpaikka',
+    });
+
+    const app = createApp({
+      db,
+      config,
+      storage: /** @type {any} */ ({
+        putObject: async () => {},
+        getObject: async () => null,
+        deleteObject: async () => {},
+      }),
+      keySet,
+    });
+
+    // Seed a user and an oidc membership
+    const orgRes = await db.query('SELECT id FROM organizations LIMIT 1');
+    const orgId = orgRes.rows[0].id;
+
+    await db.query(
+      `INSERT INTO users (sub, display_name, email)
+       VALUES ('logout-user-99', 'Logout User', 'logout@example.org')`
+    );
+    await db.query(
+      `INSERT INTO memberships (user_sub, organization_id, role, source)
+       VALUES ('logout-user-99', $1, 'keeper', 'oidc')`,
+      [orgId]
+    );
+
+    // 1. Missing logout_token -> 400
+    const missingRes = await request(app)
+      .post('/api/auth/backchannel')
+      .type('form')
+      .send({});
+    expect(missingRes.status).toBe(400);
+
+    // 2. Token with nonce -> 400
+    const nonceToken = await new jose.SignJWT({
+      sub: 'logout-user-99',
+      nonce: 'invalid-nonce-in-logout-token',
+      events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-backchannel' })
+      .setIssuer('https://id.riihimaenseurakunta.fi/tunnus')
+      .setAudience('tavaranpaikka')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey);
+
+    const nonceRes = await request(app)
+      .post('/api/auth/backchannel')
+      .type('form')
+      .send({ logout_token: nonceToken });
+    expect(nonceRes.status).toBe(400);
+    expect(nonceRes.body.message).toContain('nonce');
+
+    // 3. Valid logout token -> 200
+    const validLogoutToken = await new jose.SignJWT({
+      sub: 'logout-user-99',
+      events: {
+        'http://schemas.openid.net/event/backchannel-logout': {},
+        'https://tunnus.fi/event/mcp-revoke': {},
+      },
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-backchannel' })
+      .setIssuer('https://id.riihimaenseurakunta.fi/tunnus')
+      .setAudience('tavaranpaikka')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey);
+
+    const okRes = await request(app)
+      .post('/api/auth/backchannel')
+      .type('form')
+      .send({ logout_token: validLogoutToken });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.ok).toBe(true);
+
+    // Verify user_revocations record
+    const revCheck = await db.query('SELECT sub FROM user_revocations WHERE sub = $1', [
+      'logout-user-99',
+    ]);
+    expect(revCheck.rows).toHaveLength(1);
+
+    // Verify OIDC membership was deleted
+    const memCheck = await db.query(
+      "SELECT * FROM memberships WHERE user_sub = $1 AND source = 'oidc'",
+      ['logout-user-99']
+    );
+    expect(memCheck.rows).toHaveLength(0);
+
+    // Verify active session cookie is rejected
+    const sessionToken = signToken(
+      {
+        sub: 'logout-user-99',
+        name: 'Logout User',
+        role: 'keeper',
+        iat: Math.floor(Date.now() / 1000) - 60,
+        exp: Date.now() + 60_000,
+      },
+      'super-secret-key'
+    );
+
+    const meRes = await request(app)
+      .get('/api/me')
+      .set('Cookie', `${SESSION_COOKIE}=${sessionToken}`);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.user).toBeNull();
+
+    const storagesRes = await request(app)
+      .get('/api/storages')
+      .set('Cookie', `${SESSION_COOKIE}=${sessionToken}`);
+    expect(storagesRes.status).toBe(401);
+
+    await db.close();
   });
 });

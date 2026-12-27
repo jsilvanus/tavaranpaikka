@@ -58,7 +58,23 @@ export function contextMiddleware(db, config) {
 
       let organizationId = cachedDefaultOrgId;
       // @ts-ignore - augmented request property
-      const user = req.user || null;
+      let user = req.user || null;
+
+      if (user && config.authMode === 'oidc') {
+        const revRes = await db.query(
+          'SELECT revoked_at FROM user_revocations WHERE sub = $1',
+          [user.sub]
+        );
+        if (revRes.rows.length > 0) {
+          const revokedAt = new Date(revRes.rows[0].revoked_at).getTime();
+          const sessionIat = user.iat ? user.iat * 1000 : null;
+          if (!sessionIat || sessionIat <= revokedAt) {
+            // @ts-ignore - augmented request property
+            req.user = null;
+            user = null;
+          }
+        }
+      }
 
       if (user && user.orgRoles && typeof user.orgRoles === 'object') {
         let candidateId = requestedOrgId;

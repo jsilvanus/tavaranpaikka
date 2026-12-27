@@ -17,6 +17,7 @@ describe('migrations and seeding', () => {
         '007_nullable_report_reporter.sql',
         '008_notifications_inbox.sql',
         '009_storage_responsible_person.sql',
+        '010_user_revocations.sql',
       ]);
       expect(first.organizationId).toBeTruthy();
 

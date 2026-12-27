@@ -51,11 +51,12 @@ export function injectBasePathIntoHtml(html, basePath) {
  *   config: import('./config.js').AppConfig,
  *   storage: import('./storage.js').ObjectStorage,
  *   logger?: import('pino').Logger,
- *   mcpVerifyToken?: (token: string) => Promise<{ sub: string, name: string, email: string | null, groups: string[] }>
+ *   mcpVerifyToken?: (token: string) => Promise<{ sub: string, name: string, email: string | null, groups: string[] }>,
+ *   keySet?: any
  * }} deps
  * @returns {import('express').Express}
  */
-export function createApp({ db, config, storage, logger, mcpVerifyToken }) {
+export function createApp({ db, config, storage, logger, mcpVerifyToken, keySet }) {
   const log =
     logger ||
     pino({
@@ -125,7 +126,7 @@ export function createApp({ db, config, storage, logger, mcpVerifyToken }) {
   mount.use('/api', authMiddleware(config));
   mount.use('/api', contextMiddleware(db, config));
 
-  mount.use('/api/auth', createAuthRouter({ db, config }));
+  mount.use('/api/auth', createAuthRouter({ db, config, keySet }));
   mount.use('/api', createPublicRouter({ db, storage, config }));
   mount.use('/api', createOpenApiRouter());
   mount.use('/api', createKeeperRouter({ db, storage, config }));

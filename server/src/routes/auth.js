@@ -1,4 +1,5 @@
 import express from 'express';
+import * as jose from 'jose';
 import * as oidc from 'openid-client';
 import { getBasePath } from '../config.js';
 import { AppError } from '../errors.js';
@@ -112,16 +113,31 @@ function safeReturnTo(val, basePath = '') {
  * @param {{
  *   db: import('../db.js').DbClient,
  *   config: import('../config.js').AppConfig,
- *   discoverOidc?: (issuer: string, clientId: string, clientSecret: string) => Promise<any>
+ *   discoverOidc?: (issuer: string, clientId: string, clientSecret: string) => Promise<any>,
+ *   keySet?: any
  * }} deps
  * @returns {import('express').Router}
  */
-export function createAuthRouter({ db, config, discoverOidc }) {
+export function createAuthRouter({ db, config, discoverOidc, keySet }) {
   const router = express.Router();
   const isProd = config.nodeEnv === 'production';
   const isHttps = config.baseUrl.startsWith('https://');
   const basePath = config.basePath ?? getBasePath(config.baseUrl);
   const cookiePath = basePath || '/';
+
+  /** @type {any} */
+  let remoteJwks = null;
+  function getJwks() {
+    if (keySet) return keySet;
+    if (!remoteJwks) {
+      if (!config.oidcIssuer) {
+        throw new AppError(500, 'OIDC_NOT_CONFIGURED', 'OIDC_ISSUER is required');
+      }
+      const issuerUrl = config.oidcIssuer.replace(/\/+$/, '');
+      remoteJwks = jose.createRemoteJWKSet(new URL(`${issuerUrl}/jwks`));
+    }
+    return remoteJwks;
+  }
 
   /** @type {Promise<any> | null} */
   let oidcConfigPromise = null;
@@ -256,6 +272,7 @@ export function createAuthRouter({ db, config, discoverOidc }) {
           email,
           role: orgRoles[defaultActiveOrgId],
           orgRoles,
+          iat: Math.floor(Date.now() / 1000),
           exp: Date.now() + 8 * 3600_000,
         },
         config.sessionSecret
@@ -356,6 +373,58 @@ export function createAuthRouter({ db, config, discoverOidc }) {
     res.clearCookie(OIDC_STATE_COOKIE, { path: cookiePath });
     res.clearCookie(ORG_COOKIE, { path: cookiePath });
     res.json({ ok: true });
+  });
+
+  router.post('/backchannel', express.urlencoded({ extended: false }), async (req, res, next) => {
+    try {
+      const logoutToken = req.body?.logout_token;
+      if (!logoutToken || typeof logoutToken !== 'string') {
+        return res.status(400).json({ error: 'invalid_request', message: 'Missing logout_token' });
+      }
+
+      let payload;
+      try {
+        const jwks = getJwks();
+        const verified = await jose.jwtVerify(logoutToken, jwks, {
+          issuer: config.oidcIssuer ? config.oidcIssuer.replace(/\/+$/, '') : undefined,
+        });
+        payload = verified.payload;
+      } catch (err) {
+        return res.status(400).json({ error: 'invalid_request', message: err.message || 'Invalid logout token' });
+      }
+
+      if (payload.nonce) {
+        return res.status(400).json({ error: 'invalid_request', message: 'logout_token must not contain nonce' });
+      }
+
+      const events = payload.events;
+      if (!events || typeof events !== 'object') {
+        return res.status(400).json({ error: 'invalid_request', message: 'Missing events claim' });
+      }
+
+      const sub = typeof payload.sub === 'string' ? payload.sub : '';
+      if (!sub) {
+        return res.status(400).json({ error: 'invalid_request', message: 'Missing sub claim' });
+      }
+
+      // Record revocation in PostgreSQL
+      await db.query(
+        `INSERT INTO user_revocations (sub, revoked_at)
+         VALUES ($1, CURRENT_TIMESTAMP)
+         ON CONFLICT (sub) DO UPDATE SET revoked_at = CURRENT_TIMESTAMP`,
+        [sub]
+      );
+
+      // Invalidate active memberships/sessions
+      await db.query(
+        `DELETE FROM memberships WHERE user_sub = $1 AND source = 'oidc'`,
+        [sub]
+      );
+
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
   return router;

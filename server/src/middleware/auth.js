@@ -160,6 +160,7 @@ export function authMiddleware(config) {
           name: String(session.name || session.sub),
           email: session.email ? String(session.email) : undefined,
           role: session.role,
+          iat: session.iat ? Number(session.iat) : undefined,
           ...(orgRoles ? { orgRoles } : {}),
         };
         return next();
