@@ -1,23 +1,48 @@
 # tavaranpaikka
+
+Multi-tenant inventory, storage, place, item, and QR code tracking application (Node.js 24 / Express 5 server + React 19 / Vite 6 client).
+
 ## Access
 
 | Who | Can |
 | --- | --- |
-| Anonymous | Only the QR code views (/c/:code): scan, report, vote, lease/return |
+| Anonymous | Only QR code views (`/c/:code`, and `/c/:code/storage` via a storage's own QR code): scan, report, vote, lease/return |
 | member (generic signed-in user) | + browse storages and their contents (read-only); no management, no label printing |
 | keeper | + manage storages/places/items, print labels, handle reports |
-| dmin | + privacy settings, leases overview, cleanup |
+| admin | + privacy settings, leases overview, cleanup |
+
+## Development & Configuration
+
+- **Runtime:** Node.js 24 (`"type": "module"`).
+- **Environment:** Copy `.env.example` as needed. When `DATABASE_URL` is empty in non-production, the server uses in-memory `pg-mem`; `STORAGE_DRIVER` defaults to `local` (`./data/uploads`) and supports `s3`; `AUTH_MODE` defaults to `dev` in local development (`oidc` is required when `NODE_ENV=production`). `BASE_URL` subpath hosting (e.g. `/tavara`) is supported automatically.
+- **Scripts (`package.json`):**
+  - `npm run dev` — start server with `--watch` (`server/src/index.js`)
+  - `npm start` — start server (`server/src/index.js`)
+  - `npm test` — run Vitest (`test:server` for `server/`, `test:client` for `client/`)
+  - `npm run typecheck` — `tsc --noEmit`
+  - `npm run lint` — `eslint server/src client/src`
+  - `npm run build` — build client (`npm --prefix client run build`)
+  - `npm run openapi:build` — regenerate OpenAPI artifacts (`python scripts/build_openapi.py`)
+  - `npm run mcp` — run MCP server over stdio (`node server/src/mcp/cli.js`)
+  - `npm run screenshots` — capture UI screenshots (`node scripts/screenshots.mjs`)
+
+### System & Auth Endpoints
+
+- `GET /health` — DB healthcheck (`{ ok, db }`; also kept at root `/health` when `BASE_URL` uses a subpath)
+- `GET /metrics` — Prometheus metrics (requires `Authorization: Bearer <METRICS_BEARER_TOKEN>` when `METRICS_BEARER_TOKEN` is set)
+- `/api/auth/*` — OIDC login/callback/logout (`/login`, `/callback`, `/logout`), org switching (`POST /switch-org`), and OIDC Back-Channel Logout (`POST /backchannel`)
 
 ## Label printing
 
 The print view has sliders for QR code size and text size, and a logo selector: inside the QR code,
 as a separate logo left of the QR code, or as a separate logo right of the text.
-The same options (`qrScale`, `fontScale`, `logoPlacement`) are accepted by `POST /api/labels/pdf`.
+The same options (`qrScale`, `fontScale`, `logoPlacement`) are accepted by `POST /api/labels/pdf`
+(with A4 layouts `a4-3x8`, `a4-5x13`, `a4-2x7`, and `a4-1x1`).
 
 ## OpenAPI Specification & Documentation
 
 The API contract is defined in OpenAPI 3.1:
-- Specification document: [`docs/openapi.yaml`](docs/openapi.yaml) and `server/src/openapi.json`
+- Specification document: [`docs/openapi.yaml`](docs/openapi.yaml) and [`server/src/openapi.json`](server/src/openapi.json)
 - Served dynamically by the API:
   - `GET /api/openapi.json` (OpenAPI 3.1 JSON)
   - `GET /api/openapi.yaml` (OpenAPI 3.1 YAML)
@@ -28,14 +53,14 @@ The API contract is defined in OpenAPI 3.1:
 
 Tavaranpaikka includes a Model Context Protocol (MCP) server enabling AI agents to search inventory, manage storages/places/items, scan and issue QR codes, and record inspections.
 
-### Transports
+### Transports & Authentication
 
 1. **Streamable HTTP** (recommended for remote AI agents and connectors):
    - Endpoint: `POST /mcp` (or `POST /api/mcp`), under the BASE_URL subpath if one is set
-   - Authentication: Tunnus access token as `Authorization: Bearer <token>` (RS256, checked against the issuer's JWKS, audience `<BASE_URL>/mcp` or `OIDC_CLIENT_ID`). Without a valid token the endpoint answers 401 with a `WWW-Authenticate` header that points to the RFC 9728 metadata at `/.well-known/oauth-protected-resource<basePath>/mcp`.
+   - Authentication: Tunnus access token as `Authorization: Bearer <token>` (RS256, checked against the issuer's JWKS, audience `<BASE_URL>/mcp` or `OIDC_CLIENT_ID`). Without a valid token the endpoint answers 401 with a `WWW-Authenticate` header that points to the RFC 9728 metadata at `/.well-known/oauth-protected-resource<basePath>/mcp` (and `/.well-known/oauth-protected-resource`).
    - Organisations and roles come from the token's `groups` (mapped by `OIDC_GROUP_ROLE_MAP`, as at web login) plus manual memberships. A caller can name an `organizationId` only where they have a membership. Read and write tools need the `keeper` role; resolving a code needs `member`.
    - If `OIDC_ISSUER` or `OIDC_CLIENT_ID` is unset, `/mcp` answers 503 and stays closed.
-   - Healthcheck: `HEAD /mcp` (requires a token too)
+   - Healthcheck: `HEAD /mcp` or `HEAD /api/mcp` (requires a token too)
 2. **Stdio Transport** (for local agents, Claude Desktop, Cursor, and Antigravity):
    - Run: `npm run mcp` (or `node server/src/mcp/cli.js`). Runs on the operator's machine and acts as admin of the default organisation; it does not use Tunnus.
 
@@ -52,7 +77,12 @@ Tavaranpaikka downloads the image directly, strips EXIF data, normalizes orienta
 ### MCP Resources
 
 - `tavara://storages`: Overview of all storages in the tenant.
-- `tavara://storages/{storage_id}`: Detailed storage layout, photos, and places.
-- `tavara://items/{item_id}`: Item details, photos, and active QR code.
+- `tavara://storages/{storageId}`: Detailed storage layout, photos, and places.
+- `tavara://items/{itemId}`: Item details, photos, and active QR code.
 - `tavara://codes/{code}`: Resolved target for a QR code.
 
+## Docker & CI/CD
+
+- **Container (`Dockerfile`):** Multi-stage `node:24-slim` build that builds `client/dist`, installs production server dependencies (`npm ci --omit=dev`), runs as non-root `node` user on port `3000`, and defines a `HEALTHCHECK` against `/health`.
+- **CI (`.github/workflows/ci.yml`):** Runs on `push` to `main` and `pull_request` on `ubuntu-latest` with Node 24 (`typecheck`, `lint`, `test:server`, `test:client`, `build`) plus a `docker build -t tavaranpaikka:ci .` verification job.
+- **Image Publish (`.github/workflows/publish-image.yml`):** Runs on `v*` tags or `workflow_dispatch` (optional `tag` input, defaulting to `edge`), pushing to `ghcr.io/<github.repository>` with semver / `sha-` / manual tags, provenance, and SBOM.
