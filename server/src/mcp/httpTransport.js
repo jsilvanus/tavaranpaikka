@@ -42,7 +42,12 @@ export function createMcpRouter({ db, storage, config, authenticate }) {
   router.post('/mcp', async (req, res, next) => {
     try {
       // @ts-ignore - set by the authenticate middleware
-      const principal = req.mcpPrincipal;
+      const anonymous = req.mcpAnonymous === true;
+      // @ts-ignore - set by the authenticate middleware
+      const principal = anonymous ? null : req.mcpPrincipal;
+      if (!anonymous && !principal) {
+        return res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+      }
       const mcpServer = createMcpServer({
         db,
         storage,
@@ -51,6 +56,7 @@ export function createMcpRouter({ db, storage, config, authenticate }) {
         defaultLocale: config.defaultLocale,
       });
 
+      // Stateless: no session id is issued, so nothing anonymous can be reused later.
       const transport = new StreamableHTTPServerTransport({});
       // @ts-ignore
       await mcpServer.connect(transport);

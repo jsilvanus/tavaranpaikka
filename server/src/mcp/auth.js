@@ -15,6 +15,35 @@ import { mapGroupsToOrgRoles, ROLE_RANK } from '../middleware/auth.js';
 
 export const MCP_PATH = '/mcp';
 
+/**
+ * JSON-RPC methods that may be called without a token. They expose only the
+ * server's tool catalogue (names, descriptions, schemas) and never user or
+ * database data. Everything else requires a valid Tunnus token.
+ */
+export const ANONYMOUS_MCP_METHODS = Object.freeze(
+  new Set(['server/discover', 'initialize', 'notifications/initialized', 'ping', 'tools/list'])
+);
+
+/**
+ * True only if the body is a JSON-RPC request, notification or batch in which EVERY
+ * message uses a method from ANONYMOUS_MCP_METHODS. Empty batches, non-objects,
+ * responses (no method) and any other method are not anonymous.
+ * @param {unknown} body
+ * @returns {boolean}
+ */
+export function isAnonymousMcpBody(body) {
+  const messages = Array.isArray(body) ? body : [body];
+  if (messages.length === 0) return false;
+  return messages.every(
+    (msg) =>
+      msg !== null &&
+      typeof msg === 'object' &&
+      !Array.isArray(msg) &&
+      typeof msg.method === 'string' &&
+      ANONYMOUS_MCP_METHODS.has(msg.method)
+  );
+}
+
 /** @param {import('../config.js').AppConfig} config */
 export function isMcpAuthConfigured(config) {
   return Boolean(config.oidcIssuer && config.oidcClientId);
@@ -155,6 +184,20 @@ export function createMcpAuthenticator({ db, config, verifyToken }) {
         return res.status(503).json({
           error: { code: 'MCP_AUTH_NOT_CONFIGURED', message: 'MCP sign-in is not configured (OIDC_ISSUER and OIDC_CLIENT_ID are required)' },
         });
+      }
+
+      // Anonymous discovery: no Authorization header at all, a POST, no session id, and
+      // only catalogue methods in the body. Any Authorization header (even a bad one)
+      // skips this and goes through token verification below.
+      if (
+        req.headers.authorization === undefined &&
+        req.headers['mcp-session-id'] === undefined &&
+        req.method === 'POST' &&
+        isAnonymousMcpBody(req.body)
+      ) {
+        // @ts-ignore - augmented request property
+        req.mcpAnonymous = true;
+        return next();
       }
 
       const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';

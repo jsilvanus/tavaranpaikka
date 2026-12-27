@@ -105,7 +105,9 @@ describe('Tavaranpaikka MCP sign-in (Tunnus)', () => {
   }
 
   it('answers 401 with the metadata pointer when no token is sent (subpath)', async () => {
-    const res = await request(this.app).post('/tavara/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const res = await request(this.app)
+      .post('/tavara/mcp')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'tavaranpaikka_list_storages', arguments: {} } });
     expect(res.status).toBe(401);
     expect(res.headers['www-authenticate']).toContain(
       `resource_metadata="https://kehitys.example.test/.well-known/oauth-protected-resource/tavara/mcp"`
@@ -230,5 +232,134 @@ describe('Tavaranpaikka MCP sign-in (Tunnus)', () => {
     const read = await client.callTool({ name: 'tavaranpaikka_list_storages', arguments: {} });
     expect(read.isError).toBe(true);
     await client.close();
+  });
+  describe('anonymous catalogue discovery', () => {
+    const ACCEPT = 'application/json, text/event-stream';
+
+    /** Parse a JSON or SSE body into an array of JSON-RPC messages. */
+    function parseMessages(res) {
+      if ((res.headers['content-type'] || '').includes('text/event-stream')) {
+        return res.text
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => JSON.parse(line.slice(5).trim()));
+      }
+      return [].concat(res.body);
+    }
+
+    function postAnon(body, headers = {}) {
+      return request(this.app).post('/tavara/mcp').set('Accept', ACCEPT).set(headers).send(body);
+    }
+
+    it('lists tool names, descriptions and schemas without a token', async () => {
+      const res = await postAnon.call(this, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(res.status).toBe(200);
+      expect(res.headers['www-authenticate']).toBeUndefined();
+      expect(res.headers['mcp-session-id']).toBeUndefined();
+      const [msg] = parseMessages(res);
+      const names = msg.result.tools.map((t) => t.name);
+      expect(names).toContain('tavaranpaikka_list_storages');
+      expect(msg.result.tools.every((t) => t.inputSchema && typeof t.description === 'string')).toBe(true);
+    });
+
+    it('accepts initialize, initialized, ping and a non-401 server/discover without a token', async () => {
+      const init = await postAnon.call(this, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+      });
+      expect(init.status).toBe(200);
+      expect(init.headers['mcp-session-id']).toBeUndefined();
+
+      const initialized = await postAnon.call(this, { jsonrpc: '2.0', method: 'notifications/initialized' });
+      expect(initialized.status).not.toBe(401);
+
+      const ping = await postAnon.call(this, { jsonrpc: '2.0', id: 2, method: 'ping' });
+      expect(ping.status).toBe(200);
+
+      const discover = await postAnon.call(this, { jsonrpc: '2.0', id: 3, method: 'server/discover' });
+      expect(discover.status).not.toBe(401);
+      expect(discover.headers['www-authenticate']).toBeUndefined();
+    });
+
+    it('answers 401 with the challenge for tools/call without a token', async () => {
+      const res = await postAnon.call(this, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'tavaranpaikka_list_storages', arguments: {} },
+      });
+      expect(res.status).toBe(401);
+      expect(res.headers['www-authenticate']).toContain('resource_metadata=');
+    });
+
+    it('answers 401 for resources/list and GET streams without a token', async () => {
+      const resources = await postAnon.call(this, { jsonrpc: '2.0', id: 1, method: 'resources/list' });
+      expect(resources.status).toBe(401);
+      expect(resources.headers['www-authenticate']).toContain('resource_metadata=');
+
+      const get = await request(this.app).get('/tavara/mcp').set('Accept', 'text/event-stream');
+      expect(get.status).toBe(401);
+    });
+
+    it('answers 401 for a mixed batch where one message needs auth', async () => {
+      const res = await postAnon.call(this, [
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'tavaranpaikka_list_storages', arguments: {} } },
+      ]);
+      expect(res.status).toBe(401);
+      expect(res.headers['www-authenticate']).toContain('resource_metadata=');
+    });
+
+    it('does not treat an empty batch or a non-JSON-RPC body as anonymous', async () => {
+      const empty = await postAnon.call(this, []);
+      expect(empty.status).toBe(401);
+      const notRpc = await postAnon.call(this, { hello: 'world' });
+      expect(notRpc.status).toBe(401);
+    });
+
+    it('rejects a bad token even for a catalogue method (never falls back to anonymous)', async () => {
+      const res = await postAnon.call(
+        this,
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        { Authorization: 'Bearer not-a-real-token' }
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers['www-authenticate']).toContain('error="invalid_token"');
+    });
+
+    it('rejects a bad token on tools/call', async () => {
+      const res = await postAnon.call(
+        this,
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'tavaranpaikka_list_storages', arguments: {} } },
+        { Authorization: 'Bearer not-a-real-token' }
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers['www-authenticate']).toContain('error="invalid_token"');
+    });
+
+    it('rejects a malformed Authorization header even for a catalogue method', async () => {
+      const res = await postAnon.call(this, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { Authorization: 'Basic abc' });
+      expect(res.status).toBe(401);
+    });
+
+    it('still lets a valid signed-in keeper list tools and call a tool', async () => {
+      const token = await mint(signing, { groups: ['tavara-keeper'] });
+      const list = await request(this.app)
+        .post('/tavara/mcp')
+        .set('Accept', ACCEPT)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(list.status).toBe(200);
+      const call = await request(this.app)
+        .post('/tavara/mcp')
+        .set('Accept', ACCEPT)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'tavaranpaikka_list_storages', arguments: {} } });
+      expect(call.status).toBe(200);
+      const [msg] = parseMessages(call);
+      expect(msg.result.isError).not.toBe(true);
+    });
   });
 });

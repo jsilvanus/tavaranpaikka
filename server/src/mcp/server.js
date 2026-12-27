@@ -69,16 +69,18 @@ function errorResult(error) {
  *   db: import('../db.js').DbClient,
  *   storage: import('../storage.js').ObjectStorage,
  *   config?: import('../config.js').AppConfig,
- *   principal: { sub: string, name: string, email: string | null, orgRoles: Record<string, 'member' | 'keeper' | 'admin'>, defaultOrgId: string },
+ *   principal: null | { sub: string, name: string, email: string | null, orgRoles: Record<string, 'member' | 'keeper' | 'admin'>, defaultOrgId: string },
  *   defaultLocale?: string
  * }} deps
  * @returns {McpServer}
  */
 export function createMcpServer({ db, storage, config: _config, principal, defaultLocale = 'fi' }) {
-  if (!principal || !principal.orgRoles || !principal.defaultOrgId) {
-    throw new Error('createMcpServer requires an authenticated principal');
+  // principal === null is the anonymous catalogue mode: tools are listed, but every
+  // tool call and resource read is refused by scope() below.
+  if (principal !== null && (!principal || !principal.orgRoles || !principal.defaultOrgId)) {
+    throw new Error('createMcpServer requires an authenticated principal or null for anonymous discovery');
   }
-  const defaultOrgId = principal.defaultOrgId;
+  const defaultOrgId = principal ? principal.defaultOrgId : null;
   const server = new McpServer(
     {
       name: 'tavaranpaikka',
@@ -102,6 +104,9 @@ export function createMcpServer({ db, storage, config: _config, principal, defau
    * @returns {import('../types.js').RequestContext}
    */
   function scope(requestedOrgId, minRole = 'keeper') {
+    if (!principal) {
+      throw new Error('Unauthorized: sign in required');
+    }
     const orgId = requestedOrgId || defaultOrgId;
     const role = principal.orgRoles[orgId];
     if (!role) {
