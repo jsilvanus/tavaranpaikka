@@ -448,8 +448,7 @@ export function createMcpServer({ db, storage, config, principal, defaultLocale 
       try {
         const ctx = scope(args.organizationId);
         assertNoHiddenParts([args.name, args.description]);
-        const user = signedInUserAsPerson();
-        const responsible = args.responsiblePerson === 'self' ? user : null;
+        const responsible = args.responsiblePerson === 'self' ? signedInUserAsPerson() : null;
         const created = await createStorage(db, ctx, {
           name: args.name,
           kind: args.kind,
@@ -457,7 +456,6 @@ export function createMcpServer({ db, storage, config, principal, defaultLocale 
           publicListed: args.publicListed,
           inspectionIntervalDays: args.inspectionIntervalDays ?? null,
           notifyBeforeDays: args.notifyBeforeDays ?? null,
-          createdBy: user,
           responsiblePersonType: responsible ? 'tunnus' : null,
           responsiblePersonSub: responsible ? responsible.sub : null,
           responsiblePersonName: responsible ? responsible.name : null,
@@ -573,7 +571,7 @@ export function createMcpServer({ db, storage, config, principal, defaultLocale 
   // 7. List items
   server.tool(
     'tavaranpaikka_list_items',
-    'Search and list items by query keyword, place ID, storage ID, or status. Lease holders are references ("self" or "name:..." style person references), not names.',
+    'Search and list items by query keyword, place ID, storage ID, or status. Lease holders are references ("self" or "person:XXXXXXXX"), not names.',
     {
       q: z.string().optional().describe('Search query matching item name, description, or category'),
       placeId: z.string().optional().describe('Filter items by place UUID'),

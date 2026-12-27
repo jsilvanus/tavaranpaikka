@@ -452,7 +452,7 @@ describe('personal data in MCP results', () => {
     await admin.server.close();
   });
 
-  it('gives the MCP-created report no reporter, and the self-responsible storage "self" to its creator', async () => {
+  it('gives the MCP-created report no reporter, and the self-responsible storage "self" without recording a creator', async () => {
     const keeper = await connect(principalFor(KEEPER, 'keeper'));
     const created = await call('keeper', keeper.client, 'tavaranpaikka_create_storage', {
       name: 'Oma varasto',
@@ -460,7 +460,7 @@ describe('personal data in MCP results', () => {
     });
     expect(created.isError).toBe(false);
     expect(created.json.responsiblePerson).toBe('self');
-    expect(created.json.createdBy).toBe('self');
+    expect(created.json.createdBy).toBeNull();
 
     // A kind with no open report yet, so the report is new and not merged into another one.
     const report = await call('keeper', keeper.client, 'tavaranpaikka_create_report', {
@@ -491,6 +491,28 @@ describe('personal data in MCP results', () => {
     });
     expect(result.isError).toBe(true);
     expect(result.text).toContain('The local CLI has no signed-in user');
+    await cli.client.close();
+    await cli.server.close();
+  });
+
+  it('lets the stdio CLI create a storage without a responsible person, and refuses "self" for it', async () => {
+    const cli = await connect({
+      sub: 'local-cli',
+      name: 'Local MCP CLI',
+      email: null,
+      orgRoles: { [organizationId]: 'admin' },
+      defaultOrgId: organizationId,
+    });
+    const plain = await call('local-cli', cli.client, 'tavaranpaikka_create_storage', { name: 'CLI plain' });
+    expect(plain.isError).toBe(false);
+    expect(plain.json.name).toBe('CLI plain');
+    expect(plain.json.responsiblePerson).toBeNull();
+    const withSelf = await call('local-cli', cli.client, 'tavaranpaikka_create_storage', {
+      name: 'CLI self',
+      responsiblePerson: 'self',
+    });
+    expect(withSelf.isError).toBe(true);
+    expect(withSelf.text).toContain('The local CLI has no signed-in user');
     await cli.client.close();
     await cli.server.close();
   });

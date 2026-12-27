@@ -50,6 +50,7 @@ References are not names. An AI cannot turn one back into a name, and cannot com
 
 ## Known limits
 
+- **Search matches the stored text.** The `q` filter of the list tools runs on the stored text, so a search for an address that is masked in a description still finds the item. The search result shows the masked text, but the match itself is not hidden.
 - **Names in free text are not detected.** Only emails, phone numbers and personal identity codes are masked. A staff member who writes a person's name into a description or a caption will have that name returned.
 - **Only the MCP endpoint is covered.** The web app, the REST API, exports, PDFs and labels still show people as before.
 - **References are stable per viewer.** The same AI client, signed in as the same user, can see that two results name the same person. That is intended: it lets it follow one person through a conversation. It does not reveal who the person is.
